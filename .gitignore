@@ -1,0 +1,30 @@
+# Environment
+.env
+**/.env
+
+# Virtual environment
+.venv/
+venv/
+**/venv/
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Arduino build artifacts
+build/
+*.elf
+*.bin
+*.hex
+*.map
