@@ -33,5 +33,10 @@ build/
 known_faces/
 encodings.pkl
 
+# Runtime output
+faces/
+debug_frame.jpg
+.tmp_*
+
 # Test-generated encodings (derived from fixture images)
-tests/fixtures/encodings_test.pkl
+**/tests/fixtures/encodings_test.pkl

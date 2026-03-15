@@ -17,7 +17,10 @@ FACE_MATCH_TOLERANCE = 0.6  # Lower = stricter; adjust here if needed
 
 
 def _enroll() -> None:
-    from .encoder import encode_known_faces
+    try:
+        from .encoder import encode_known_faces
+    except ImportError:
+        from encoder import encode_known_faces
     encode_known_faces(KNOWN_FACES_DIR, ENCODINGS_PATH)
 
 
