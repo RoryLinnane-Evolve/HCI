@@ -55,7 +55,7 @@ class FaceDetector:
                             and now - last_face_time >= self.config.face_cooldown):
                         last_face_time = now
                         face_first_seen = None
-                        on_face_detected(self._crop(frame, faces))
+                        on_face_detected(frame)
 
                 print("Stream ended, reconnecting in 2s...")
             except Exception as e:

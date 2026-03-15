@@ -1,4 +1,5 @@
 import pickle
+import cv2
 import numpy as np
 import face_recognition
 
@@ -23,8 +24,8 @@ class FaceRecogniser:
         with open(self.config.encodings_path, "rb") as f:
             self._encodings = pickle.load(f)
 
-    def is_known(self, image_bgr: np.ndarray) -> bool:
-        """Return True if any face in the BGR image matches a known encoding."""
+    def is_known(self, frame_bgr: np.ndarray) -> bool:
+        """Return True if any face in the full BGR frame matches a known encoding."""
         if self._encodings is None:
             try:
                 self._load()
@@ -32,8 +33,9 @@ class FaceRecogniser:
                 print(f"[FaceRecogniser] {e}")
                 return False
 
-        image_rgb = image_bgr[:, :, ::-1]  # OpenCV BGR -> RGB
-        encodings = face_recognition.face_encodings(image_rgb)
+        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        locations = face_recognition.face_locations(frame_rgb)
+        encodings = face_recognition.face_encodings(frame_rgb, locations)
 
         for enc in encodings:
             if any(face_recognition.compare_faces(
