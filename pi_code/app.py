@@ -6,23 +6,36 @@ import threading
 import urllib.request
 from dotenv import load_dotenv
 
+from config import HCIConfig
+from ai_face_recogniser import is_known_face
+from hardware import Door, Speaker
+
 load_dotenv()
 
-os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
-
-STREAM_URL = os.getenv("STREAM_URL", "http://172.20.10.5/stream")
-FACE_COOLDOWN = float(os.getenv("FACE_COOLDOWN", "2.0"))
-
+config = HCIConfig()
+door = Door(config)
+speaker = Speaker(config)
 # Load the face detector
 face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
 
-latest_frame = None
-frame_lock = threading.Lock()
+SAVE_DIR = os.getenv("FACE_SAVE_DIR", "faces")
+os.makedirs(SAVE_DIR, exist_ok=True)
+
+def _save_face(face_image, timestamp):
+    filename = os.path.join(SAVE_DIR, f"face_{timestamp:.3f}.jpg")
+    cv2.imwrite(filename, face_image)
+    print(f"Saved {filename}")
 
 
 def on_face_detected(face_image):
-    # Does stuff
-    pass
+    if not is_known_face(face_image):
+        print("Face detected but not recognised.")
+        return
+    print("Known face recognised!")
+    door.open_door()
+    speaker.play_sound()
+    #timestamp = time.time()
+    #threading.Thread(target=_save_face, args=(face_image.copy(), timestamp), daemon=True).start()
 
 
 def mjpeg_frames(url):
@@ -35,9 +48,15 @@ def mjpeg_frames(url):
         if not chunk:
             break
         buf += chunk
-        start = buf.find(b'\xff\xd8')  # JPEG start
-        end = buf.find(b'\xff\xd9')    # JPEG end
-        if start != -1 and end != -1 and end > start:
+        while True:
+            start = buf.find(b'\xff\xd8')  # JPEG start
+            end = buf.find(b'\xff\xd9')    # JPEG end
+            if start == -1:
+                buf = b""
+                break
+            if end == -1 or end <= start:
+                buf = buf[start:]  # trim garbage before the start marker
+                break
             jpg = buf[start:end + 2]
             buf = buf[end + 2:]
             frame = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -48,30 +67,52 @@ def mjpeg_frames(url):
                 yield frame
 
 
+FACE_DWELL_TIME = 1.5  # seconds face must be present before saving
+
 def capture_thread():
-    global latest_frame
     last_face_time = 0.0
+    face_first_seen = None
 
     while True:
-        print(f"Connecting to {STREAM_URL} ...")
+        print(f"Connecting to {config.stream_url} ...")
         try:
-            for frame in mjpeg_frames(STREAM_URL):
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            for frame in mjpeg_frames(config.stream_url):
+                small = cv2.resize(frame, (480, 480))
+                scale_x = frame.shape[1] / 480
+                scale_y = frame.shape[0] / 480
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
                 faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4)
 
-                for (x, y, w, h) in faces:
-                    cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
+                print(f"Frame shape: {frame.shape}, Faces: {len(faces)}")
 
-                with frame_lock:
-                    latest_frame = frame.copy()
+                if len(faces) == 0:
+                    face_first_seen = None
+                    continue
 
-                if len(faces) > 0:
-                    now = time.time()
-                    if now - last_face_time >= FACE_COOLDOWN:
-                        last_face_time = now
-                        x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
-                        face_image = frame[y:y + h, x:x + w]
-                        on_face_detected(face_image)
+                now = time.time()
+                if face_first_seen is None:
+                    face_first_seen = now
+
+                if now - face_first_seen >= FACE_DWELL_TIME and now - last_face_time >= config.face_cooldown:
+                    last_face_time = now
+                    face_first_seen = None
+                    x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+                    x = int(x * scale_x)
+                    y = int(y * scale_y)
+                    w = int(w * scale_x)
+                    h = int(h * scale_y)
+
+                    # Add padding and enforce 3:4 portrait aspect ratio
+                    pad = int(max(w, h) * 0.4)
+                    cx, cy = x + w // 2, y + h // 2
+                    half_w = max(w, h * 3 // 4) // 2 + pad
+                    half_h = max(h, w * 4 // 3) // 2 + pad
+                    x1 = max(cx - half_w, 0)
+                    y1 = max(cy - half_h, 0)
+                    x2 = min(cx + half_w, frame.shape[1])
+                    y2 = min(cy + half_h, frame.shape[0])
+                    face_image = frame[y1:y2, x1:x2]
+                    on_face_detected(face_image)
 
             print("Stream ended, reconnecting in 2s...")
         except Exception as e:
@@ -83,23 +124,11 @@ def main():
     t = threading.Thread(target=capture_thread, daemon=True)
     t.start()
 
-    cv2.namedWindow("Camera Feed", cv2.WINDOW_NORMAL)
-    frame_count = 0
-
-    while True:
-        with frame_lock:
-            frame = latest_frame
-
-        if frame is not None:
-            cv2.imshow("Camera Feed", frame)
-            frame_count += 1
-            if frame_count % 30 == 0:
-                print(f"Display: {frame_count} frames shown")
-
-        if cv2.waitKey(30) & 0xFF == ord('q'):
-            break
-
-    cv2.destroyAllWindows()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
