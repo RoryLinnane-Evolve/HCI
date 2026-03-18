@@ -1,14 +1,15 @@
 # AI Facial Recognition Door Opener
 
-A door access system that uses an ESP32-CAM and a Raspberry Pi to identify authorised people and trigger a door and speaker. The camera streams MJPEG video over WiFi; the Pi decodes the stream, runs face detection, and — once a known face has been present for a configurable dwell period — unlocks the door and plays a sound.
+A door access system that uses an ESP32-CAM and a Raspberry Pi to identify authorised people and trigger a door and speaker. The camera streams MJPEG video over WiFi; the Pi decodes the stream, runs face detection, and — once a known face has been present for a configurable dwell period — sends a serial command to an Arduino that actuates the door servo, plays a beep, and flashes a green LED.
 
 ## How it works
 
 1. The ESP32-CAM continuously streams MJPEG video over HTTP.
 2. The Pi reads the stream frame by frame and runs Haar cascade face detection to find faces cheaply.
-3. Once a face is detected and held in frame for the dwell period (default 1.5s), the full frame is passed to the AI face recogniser.
+3. Once a face is detected and held in frame for the dwell period (default 1.5 s), the full frame is passed to the AI face recogniser.
 4. The recogniser uses `dlib`-backed 128-dimension face encodings to compare the detected face against enrolled faces.
-5. If the face matches, the door opens and a sound plays.
+5. If the face matches, the Pi sends `ACTIVATE` over USB serial to the Arduino hardware board.
+6. The Arduino turns the green LED on, plays a 1500 Hz beep, sweeps the servo (door latch), then returns to the red LED idle state.
 
 ---
 
@@ -17,6 +18,8 @@ A door access system that uses an ESP32-CAM and a Raspberry Pi to identify autho
 ```
 HCI/
 ├── CameraWebServer/          Arduino sketch — ESP32-CAM MJPEG stream server
+├── HardwareBoard/
+│   └── HardwareBoard.ino     Arduino sketch — door servo, LEDs, speaker controller
 └── pi_code/
     ├── app.py                Entry point
     ├── config.py             Environment-based configuration
@@ -27,12 +30,30 @@ HCI/
     │   ├── encoder.py        Encodes known face photos into encodings.pkl
     │   ├── recognizer.py     FaceRecogniser — loads encodings, compares faces
     │   └── recognize.py      Standalone CLI wrapper (subprocess interface)
-    ├── hardware/
-    │   ├── door.py           Door driver
-    │   └── speaker.py        Speaker driver
     ├── tests/                Pytest test suite
     └── requirements.txt
 ```
+
+---
+
+## Hardware
+
+| Component | Role |
+|---|---|
+| ESP32-CAM | Streams MJPEG video over WiFi |
+| Raspberry Pi | Runs face detection and recognition, sends serial commands |
+| Arduino (HardwareBoard) | Controls door servo, red/green LEDs, and speaker |
+
+**Arduino pin mapping (HardwareBoard):**
+
+| Pin | Component |
+|---|---|
+| 4 | Green LED |
+| 8 | Red LED |
+| 10 | Speaker (tone) |
+| 13 | Servo (door latch) |
+
+The Pi communicates with the Arduino over USB serial at 9600 baud. When a known face is recognised, the Pi sends `ACTIVATE\n`. The Arduino then: switches to green LED, beeps at 1500 Hz, sweeps the servo from 0° to 90° and back, then returns to the red LED idle state.
 
 ---
 
@@ -40,7 +61,7 @@ HCI/
 
 ### Prerequisites
 
-- Python 3.8–3.11
+- Python 3.8–3.12
 - CMake and a C++ compiler (required to build `dlib`)
 
 **Ubuntu / Debian:**
@@ -57,7 +78,11 @@ brew install cmake
 
 Open `CameraWebServer/CameraWebServer.ino` in the Arduino IDE, set your WiFi SSID and password, then flash to the board. Once running, note the IP address printed to serial — you will need it for `STREAM_URL`.
 
-### 2. Set up the Pi
+### 2. Flash the hardware board
+
+Open `HardwareBoard/HardwareBoard/HardwareBoard.ino` in the Arduino IDE and flash it to the Arduino. Once flashed, connect the Arduino to the Raspberry Pi via USB. It will appear as `/dev/ttyACM0` (or similar). No configuration is required — it listens for `ACTIVATE` commands over serial at 9600 baud.
+
+### 3. Set up the Pi
 
 ```bash
 cd pi_code
@@ -77,7 +102,7 @@ ENCODINGS_PATH=ai_face_recogniser/encodings.pkl
 FACE_MATCH_TOLERANCE=0.6
 ```
 
-### 3. Enrol a face
+### 4. Enrol a face
 
 Run the enrolment mode — it connects to the camera, waits for a face to hold still for the dwell period, saves a photo, and encodes it automatically:
 
@@ -141,7 +166,6 @@ Ensure CMake and a C++ compiler are present (`cmake --version`, `g++ --version`)
 ```bash
 pip install dlib --no-binary dlib
 ```
-or use Python 3.11.
 
 **Face not recognised:**
 - Re-enrol with more varied photos (different lighting, angles, distances).
@@ -157,3 +181,7 @@ Encodings are regenerated automatically from `known_faces/` on the next run.
 **Stream does not connect:**
 - Confirm the ESP32-CAM is on the same network and the IP in `STREAM_URL` is correct.
 - Check the serial monitor in the Arduino IDE for the board's assigned IP.
+
+**Arduino not responding:**
+- Confirm the Arduino is connected via USB and the correct serial port is used (`/dev/ttyACM0` on Linux, `COM*` on Windows).
+- Check the Arduino IDE serial monitor to verify it is receiving commands.
