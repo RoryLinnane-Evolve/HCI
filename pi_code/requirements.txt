@@ -4,3 +4,4 @@ python-dotenv
 face_recognition
 Pillow
 pytest
+pyserial

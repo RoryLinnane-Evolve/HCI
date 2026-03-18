@@ -2,21 +2,20 @@ import argparse
 import threading
 import time
 
+import serial
 from dotenv import load_dotenv
 
 from config import HCIConfig
 from camera import FaceDetector
 from ai_face_recogniser import FaceRecogniser
-from hardware import Door, Speaker
 
 load_dotenv()
+ser = serial.Serial('/dev/ttyACM0', 9600, timeout=1)
 
 
 def main():
     config = HCIConfig()
     recogniser = FaceRecogniser(config)
-    door = Door(config)
-    speaker = Speaker(config)
     detector = FaceDetector(config)
 
     parser = argparse.ArgumentParser()
@@ -32,8 +31,7 @@ def main():
             print("Face detected but not recognised.")
             return
         print("Known face recognised!")
-        door.open_door()
-        speaker.play_sound()
+        activate()
 
     t = threading.Thread(target=lambda: detector.run(on_face_detected), daemon=True)
     t.start()
@@ -43,6 +41,12 @@ def main():
             time.sleep(1)
     except KeyboardInterrupt:
         pass
+
+
+
+def activate():
+    ser.write(b'ACTIVATE\n')
+    print("Door open sequence activated!")
 
 
 if __name__ == "__main__":

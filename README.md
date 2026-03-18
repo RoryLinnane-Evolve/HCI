@@ -1,14 +1,38 @@
-# HCI Project
+# AI Facial Recognition Door Opener
 
-Face detection and recognition system using an ESP32-CAM and a Raspberry Pi. When a known face has been present for 1.5 seconds, the door opens and a sound plays.
+A door access system that uses an ESP32-CAM and a Raspberry Pi to identify authorised people and trigger a door and speaker. The camera streams MJPEG video over WiFi; the Pi decodes the stream, runs face detection, and — once a known face has been present for a configurable dwell period — unlocks the door and plays a sound.
 
-## Structure
+## How it works
 
-- `CameraWebServer/` — Arduino sketch for the ESP32-CAM, streams MJPEG video over HTTP
-- `pi_code/` — Python package that reads the stream, detects faces, runs AI recognition, and triggers hardware
-  - `ai_face_recogniser/` — Face encoding and recognition module using `face_recognition`
-  - `hardware/` — Door and speaker drivers
-  - `tests/` — Unified test suite
+1. The ESP32-CAM continuously streams MJPEG video over HTTP.
+2. The Pi reads the stream frame by frame and runs Haar cascade face detection to find faces cheaply.
+3. Once a face is detected and held in frame for the dwell period (default 1.5s), the full frame is passed to the AI face recogniser.
+4. The recogniser uses `dlib`-backed 128-dimension face encodings to compare the detected face against enrolled faces.
+5. If the face matches, the door opens and a sound plays.
+
+---
+
+## Project structure
+
+```
+HCI/
+├── CameraWebServer/          Arduino sketch — ESP32-CAM MJPEG stream server
+└── pi_code/
+    ├── app.py                Entry point
+    ├── config.py             Environment-based configuration
+    ├── camera/
+    │   ├── stream.py         MjpegStream — decodes MJPEG over HTTP
+    │   └── detector.py       FaceDetector — Haar cascade detection, dwell timing, enrolment
+    ├── ai_face_recogniser/
+    │   ├── encoder.py        Encodes known face photos into encodings.pkl
+    │   ├── recognizer.py     FaceRecogniser — loads encodings, compares faces
+    │   └── recognize.py      Standalone CLI wrapper (subprocess interface)
+    ├── hardware/
+    │   ├── door.py           Door driver
+    │   └── speaker.py        Speaker driver
+    ├── tests/                Pytest test suite
+    └── requirements.txt
+```
 
 ---
 
@@ -29,11 +53,11 @@ sudo apt-get install cmake build-essential
 brew install cmake
 ```
 
-### ESP32-CAM
+### 1. Flash the ESP32-CAM
 
-Open `CameraWebServer/CameraWebServer.ino` in the Arduino IDE, configure your WiFi credentials, and flash to the board.
+Open `CameraWebServer/CameraWebServer.ino` in the Arduino IDE, set your WiFi SSID and password, then flash to the board. Once running, note the IP address printed to serial — you will need it for `STREAM_URL`.
 
-### Pi / Host machine
+### 2. Set up the Pi
 
 ```bash
 cd pi_code
@@ -42,19 +66,28 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create `pi_code/.env`:
+Create `pi_code/.env` with your settings:
+
 ```
-STREAM_URL=http://<esp32-ip>/stream
-FACE_COOLDOWN=2.0
+STREAM_URL=http://<esp32-ip>:81/stream
+FACE_COOLDOWN=3.0
+FACE_DWELL_TIME=1.5
+KNOWN_FACES_DIR=ai_face_recogniser/known_faces
+ENCODINGS_PATH=ai_face_recogniser/encodings.pkl
+FACE_MATCH_TOLERANCE=0.6
 ```
 
-### Enrolling your face
+### 3. Enrol a face
 
-1. Create `pi_code/ai_face_recogniser/known_faces/` and add 3–10 clear photos of your face (`.jpg` or `.png`). Each photo should contain exactly one forward-facing, well-lit face.
+Run the enrolment mode — it connects to the camera, waits for a face to hold still for the dwell period, saves a photo, and encodes it automatically:
 
-2. Enrollment happens automatically on first run — `encodings.pkl` is generated from your photos. Re-enrol by deleting `encodings.pkl` and restarting.
+```bash
+python app.py --add-face
+```
 
-> **Privacy:** `known_faces/` and `encodings.pkl` contain biometric data and are gitignored. Never commit them.
+To enrol additional people, run the command again. Each run captures and encodes one face. You can also manually drop photos into `ai_face_recogniser/known_faces/` and delete `encodings.pkl` to force a re-encode on next run.
+
+**Privacy:** `known_faces/` and `encodings.pkl` contain biometric face data and are gitignored. Never commit them.
 
 ---
 
@@ -65,49 +98,62 @@ cd pi_code
 python app.py
 ```
 
-Press `Ctrl+C` to quit.
+Press `Ctrl+C` to stop.
 
 ---
 
-## Running Tests
+## Configuration
+
+All settings are read from environment variables (or `.env`). Defaults are shown below.
+
+| Variable | Default | Description |
+|---|---|---|
+| `STREAM_URL` | `http://192.168.1.100:8000/stream` | MJPEG stream URL from the ESP32-CAM |
+| `FACE_COOLDOWN` | `2.0` | Minimum seconds between recognition triggers |
+| `FACE_DWELL_TIME` | `1.5` | Seconds a face must be present before recognition runs |
+| `FACE_MATCH_TOLERANCE` | `0.6` | Recognition strictness — lower is stricter, higher is more lenient |
+| `KNOWN_FACES_DIR` | `ai_face_recogniser/known_faces` | Directory containing enrolled face photos |
+| `ENCODINGS_PATH` | `ai_face_recogniser/encodings.pkl` | Path to the generated encodings file |
+
+---
+
+## Tests
 
 ```bash
 cd pi_code
 pytest
 ```
 
-Tests use public-domain fixture images in `tests/fixtures/`. A fixture `encodings.pkl` is generated automatically — no personal photos needed.
+The test suite covers configuration, stream parsing, face detection logic, face recognition, hardware drivers, and application wiring. Tests that run real face recognition inference (recogniser and detector tests) are slower — to run only the fast tests:
 
-| File | Description |
-|------|-------------|
-| `tests/fixtures/person_a_1.jpg` | Enrolled test face |
-| `tests/fixtures/person_a_2.jpg` | Second photo of same person |
-| `tests/fixtures/person_b.jpg` | A different person |
+```bash
+pytest tests/test_config.py tests/test_stream.py tests/test_hardware.py tests/test_app.py -v
+```
 
----
-
-## Configuration
-
-| Env var | Default | Description |
-|---------|---------|-------------|
-| `STREAM_URL` | `http://192.168.1.100:8000/stream` | MJPEG stream URL |
-| `FACE_COOLDOWN` | `2.0` | Seconds between captures of the same face |
-| `FACE_SAVE_DIR` | `faces` | Directory to save captured face images |
+Test fixtures use public-domain face images committed to `tests/fixtures/`. Encodings for the fixtures are generated automatically at test time and are gitignored.
 
 ---
 
 ## Troubleshooting
 
-**`dlib` build fails:**
-- Ensure CMake is installed: `cmake --version`
-- Python 3.12+: try `pip install dlib --no-binary dlib` or switch to Python 3.11
+**`dlib` fails to install:**
+Ensure CMake and a C++ compiler are present (`cmake --version`, `g++ --version`). On Python 3.12+, try:
+```bash
+pip install dlib --no-binary dlib
+```
+or use Python 3.11.
 
-**`encodings.pkl` is corrupt:**
+**Face not recognised:**
+- Re-enrol with more varied photos (different lighting, angles, distances).
+- Raise `FACE_MATCH_TOLERANCE` slightly (e.g. `0.65`) to make matching more lenient.
+
+**`encodings.pkl` is corrupt or stale:**
 ```bash
 rm pi_code/ai_face_recogniser/encodings.pkl
 python app.py
 ```
+Encodings are regenerated automatically from `known_faces/` on the next run.
 
-**Face not recognised:**
-- Add more varied photos to `known_faces/` (different lighting, angles) and re-enrol
-- Adjust `FACE_MATCH_TOLERANCE` in `ai_face_recogniser/__init__.py` (default `0.6`; lower = stricter)
+**Stream does not connect:**
+- Confirm the ESP32-CAM is on the same network and the IP in `STREAM_URL` is correct.
+- Check the serial monitor in the Arduino IDE for the board's assigned IP.
